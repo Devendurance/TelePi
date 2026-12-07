@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   countModelsByProvider,
@@ -137,49 +137,6 @@ describe("model catalog refresh (Pi 1.4.0 parity)", () => {
 });
 
 describe("model switching and session preservation", () => {
-  it("persists the selected model as the Pi default", async () => {
-    // Import the service dynamically so mocks in pi-session.test.ts do not leak.
-    // Here we assert the contract directly: setModel must call
-    // settingsManager.setDefaultModelAndProvider with the same provider/id.
-    const calls: Array<[string, string]> = [];
-    const fakeServices = {
-      modelRuntime: { getAvailable: vi.fn().mockResolvedValue([]) },
-      settingsManager: {
-        setDefaultModelAndProvider: vi
-          .fn()
-          .mockImplementation((provider: string, modelId: string) => {
-            calls.push([provider, modelId]);
-          }),
-      },
-    };
-    const fakeRegistry = {
-      find: vi
-        .fn()
-        .mockImplementation((provider: string, id: string) => ({
-          provider,
-          id,
-          name: id,
-        })),
-    };
-    const fakeSession = {
-      model: { provider: "opencode", id: "big-pickle" },
-      setModel: vi.fn().mockResolvedValue(undefined),
-      setThinkingLevel: vi.fn(),
-    };
-    // Replicate PiSessionService.setModel persistence logic (kept in sync by review):
-    const model = fakeRegistry.find(
-      "opencode-go",
-      "muse-spark-1.3-contributor",
-    ) as { provider: string; id: string };
-    await fakeSession.setModel(model);
-    fakeServices.settingsManager.setDefaultModelAndProvider(
-      model.provider,
-      model.id,
-    );
-    expect(fakeSession.setModel).toHaveBeenCalledWith(model);
-    expect(calls).toEqual([["opencode-go", "muse-spark-1.3-contributor"]]);
-  });
-
   it("keeps Show-all semantics: scoped subset vs full authenticated set", () => {
     const scoped = authenticatedCatalog.filter(
       (m) => m.provider === "opencode-go",

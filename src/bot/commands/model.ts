@@ -54,9 +54,24 @@ export function createModelCommandHandlers(deps: {
     const filter = options?.filter?.trim() ? options.filter.trim() : undefined;
     // Preserve the legacy single-arg call shape when no filter is set so existing
     // mocks expecting listModels(showAll) keep passing.
-    const models = filter
+    let models = filter
       ? await piSession.listModels(showAll, filter)
       : await piSession.listModels(showAll);
+    let allModels: PiSessionModelOption[] | undefined;
+    let showingAllForFilter = false;
+
+    if (!showAll) {
+      // An active Pi model scope limits the default picker. Search the full
+      // authenticated catalog too, so a filter can still find and offer
+      // matching models that live outside the current scope.
+      allModels = filter
+        ? await piSession.listModels(true, filter)
+        : await piSession.listModels(true);
+      if (filter && models.length === 0 && allModels.length > 0) {
+        models = allModels;
+        showingAllForFilter = true;
+      }
+    }
 
     if (models.length === 0) {
       const hint = filter
@@ -85,25 +100,30 @@ export function createModelCommandHandlers(deps: {
     pendingModelButtons.set(contextKey, modelButtons);
 
     let extraButtons: KeyboardItem[] = [];
-    let allForSummary: PiSessionModelOption[] | undefined;
-    if (!showAll) {
-      const allModels = filter
-        ? await piSession.listModels(true, filter)
-        : await piSession.listModels(true);
-      if (allModels.length > models.length) {
-        extraButtons = [{ label: "Show all models", callbackData: "model_show_all" }];
-      }
-      // Reuse the unfiltered full list for the provider summary when no filter
-      // is active to avoid an extra catalog fetch.
-      allForSummary = filter ? undefined : allModels;
-    } else {
-      allForSummary = filter ? undefined : models;
+    const displayedModelKeys = new Set(
+      models.map((model) => `${model.provider}/${model.id}`),
+    );
+    const hasUnlistedMatches =
+      allModels?.some(
+        (model) =>
+          !displayedModelKeys.has(`${model.provider}/${model.id}`),
+      ) ?? false;
+    if (!showAll && !showingAllForFilter && hasUnlistedMatches) {
+      extraButtons = [{ label: "Show all models", callbackData: "model_show_all" }];
     }
+    // Reuse the unfiltered full list for the provider summary when no filter
+    // is active to avoid an extra catalog fetch.
+    let allForSummary: PiSessionModelOption[] | undefined =
+      filter || showingAllForFilter ? undefined : (allModels ?? models);
     pendingModelExtraButtons.set(contextKey, extraButtons);
 
     const info = piSession.getInfo();
     const currentModelText = info.model ? `Current: ${info.model}` : "No model selected";
-    const scopeHint = extraButtons.length > 0 ? "Showing the current Pi model scope." : undefined;
+    const scopeHint = showingAllForFilter
+      ? "No matches in the current Pi model scope; showing all matching models."
+      : extraButtons.length > 0
+        ? "Showing the current Pi model scope."
+        : undefined;
     // Grouped provider summary so the full authenticated set is visible at a glance.
     // listModels(true) reflects the Pi CLI catalog (models-store.json + auth filtering)
     // after the SDK upgrade, so counts here match `pi --list-models`.

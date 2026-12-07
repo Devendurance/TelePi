@@ -2630,18 +2630,59 @@ describe("PiSessionService", () => {
 		expect(registry.get({ chatId: 11, messageThreadId: 4 })).toBeUndefined();
 	});
 
-	it("persists the selected model as the Pi default for new sessions and restarts", async () => {
+	it("does not write a model selection to Pi's shared settings", async () => {
 		const service = await PiSessionService.create(createConfig());
 		const runtime = mockState.createdRuntimes[0]?.runtime;
-		const settingsManager = runtime.services.settingsManager;
 
 		await expect(service.setModel("openai", "gpt-4o")).resolves.toBe(
 			"openai/gpt-4o",
 		);
-		expect(settingsManager.setDefaultModelAndProvider).toHaveBeenCalledWith(
-			"openai",
-			"gpt-4o",
+		expect(
+			runtime.services.settingsManager.setDefaultModelAndProvider,
+		).not.toHaveBeenCalled();
+	});
+
+	it("re-applies the chat's selected model to its next new session", async () => {
+		const service = await PiSessionService.create(createConfig());
+
+		await expect(service.setModel("openai", "gpt-4o")).resolves.toBe(
+			"openai/gpt-4o",
 		);
+		const result = await service.newSession();
+		const nextSession = mockState.createdSessions.at(-1)?.session;
+
+		expect(result.created).toBe(true);
+		expect(nextSession.model).toMatchObject({
+			provider: "openai",
+			id: "gpt-4o",
+		});
+		expect(
+			mockState.createdRuntimes[0]?.runtime.services.settingsManager
+				.setDefaultModelAndProvider,
+		).not.toHaveBeenCalled();
+	});
+
+	it("keeps the remembered model isolated between chat/topic services", async () => {
+		const registry = await PiSessionRegistry.create(createConfig());
+		const root = await registry.getOrCreate({ chatId: 1 });
+		await root.setModel("openai", "gpt-4o");
+
+		const topic = await registry.getOrCreate({
+			chatId: 1,
+			messageThreadId: 99,
+		});
+		await topic.newSession();
+		const topicSession = mockState.createdSessions.at(-1)?.session;
+
+		expect(topicSession.model).toMatchObject({
+			provider: "anthropic",
+			id: "claude-sonnet-4-5",
+		});
+		for (const { runtime } of mockState.createdRuntimes) {
+			expect(
+				runtime.services.settingsManager.setDefaultModelAndProvider,
+			).not.toHaveBeenCalled();
+		}
 	});
 
 	it("supports provider filtering for the full authenticated model set", async () => {

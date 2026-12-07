@@ -683,6 +683,10 @@ export class PiSessionService {
 	private sessionCallbacks?: PiSessionCallbacks;
 	private sessionUnsubscribe?: () => void;
 	private extensionBindings?: Parameters<AgentSession["bindExtensions"]>[0];
+	// Remembered only on this per-chat/topic service instance. Pi's settings
+	// manager is shared by every workspace/session, so writing the selected
+	// model there would change the destination provider for other chats.
+	private preferredModel?: { provider: string; id: string };
 
 	private constructor(private readonly config: TelePiConfig) {
 		this.currentWorkspace = config.workspace;
@@ -858,6 +862,7 @@ export class PiSessionService {
 				options,
 			);
 			await this.replaceHandle(nextHandle);
+			await this.applyPreferredModelToCurrentSession();
 			return { info: this.getInfo(), created: true };
 		}
 
@@ -872,6 +877,9 @@ export class PiSessionService {
 			previousSession,
 			previousWorkspace,
 		);
+		if (!result.cancelled) {
+			await this.applyPreferredModelToCurrentSession();
+		}
 		return { info: this.getInfo(), created: !result.cancelled };
 	}
 
@@ -946,19 +954,9 @@ export class PiSessionService {
 		if (thinkingLevel !== undefined) {
 			session.setThinkingLevel(thinkingLevel);
 		}
-		// Persist the selection as the default so it survives /new sessions
-		// and TelePi restarts. Best-effort: a failure to write settings must
-		// not break the in-memory switch that already succeeded.
-		try {
-			this.getHandle().runtime.services.settingsManager.setDefaultModelAndProvider(
-				model.provider,
-				model.id,
-			);
-		} catch (error) {
-			console.warn(
-				`Warning: could not persist default model ${model.provider}/${model.id}: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
+		// Keep the choice for this chat/topic only. The next /new in this
+		// context re-applies it via applyPreferredModelToCurrentSession().
+		this.preferredModel = { provider: model.provider, id: model.id };
 		return `${model.provider}/${model.id}`;
 	}
 
@@ -1329,6 +1327,40 @@ export class PiSessionService {
 
 	private getModelRegistry(): ModelRegistry {
 		return new ModelRegistry(this.getHandle().runtime.services.modelRuntime);
+	}
+
+	private async applyPreferredModelToCurrentSession(): Promise<void> {
+		const preferred = this.preferredModel;
+		if (!preferred || !this.handle) {
+			return;
+		}
+
+		const session = this.getSession();
+		if (
+			session.model?.provider === preferred.provider &&
+			session.model?.id === preferred.id
+		) {
+			return;
+		}
+
+		const model = this.getModelRegistry().find(
+			preferred.provider,
+			preferred.id,
+		);
+		if (!model) {
+			console.warn(
+				`Warning: preferred model ${preferred.provider}/${preferred.id} is no longer available; using the new session's default.`,
+			);
+			return;
+		}
+
+		try {
+			await session.setModel(model);
+		} catch (error) {
+			console.warn(
+				`Warning: could not apply preferred model ${preferred.provider}/${preferred.id}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
 	}
 
 	private async replaceHandle(nextHandle: PiSessionHandle): Promise<void> {

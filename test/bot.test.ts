@@ -2128,6 +2128,146 @@ describe("createBot", () => {
 		expect(api.editMessageText).toHaveBeenCalled();
 	});
 
+	it("finds filtered models outside the active scope instead of reporting no matches", async () => {
+		const scoped = [
+			{
+				provider: "openai",
+				id: "gpt-4o",
+				name: "GPT-4o",
+				current: true,
+			},
+		];
+		const all = [
+			...scoped,
+			{
+				provider: "opencode-go",
+				id: "muse-spark-1.3-contributor",
+				name: "Muse Spark 1.3 Contributor",
+				current: false,
+			},
+		];
+		const listModels = vi
+			.fn()
+			.mockImplementation((showAll?: boolean, filter?: string) => {
+				const pool = showAll ? all : scoped;
+				const models = filter
+					? pool.filter((model) =>
+							`${model.provider}/${model.id} ${model.name}`
+								.toLowerCase()
+								.includes(filter.toLowerCase()),
+						)
+					: pool;
+				return Promise.resolve(models);
+			});
+
+		const { bot, pi, api } = setupBot({
+			piSessionOverrides: { listModels },
+		});
+
+		await bot.handleUpdate(
+			createTestUpdate({ message: { text: "/model muse-spark" } }),
+		);
+
+		expect(api.sendMessage.mock.calls[0]?.[1]).toContain(
+			"No matches in the current Pi model scope; showing all matching models.",
+		);
+		expect(api.sendMessage.mock.calls[0]?.[1]).toContain(
+			"Filter: muse-spark (1 match)",
+		);
+		expect(getReplyMarkupData(api)).toEqual(["model_0"]);
+		expect(getReplyMarkupTexts(api)).toEqual([
+			"opencode-go/muse-spark-1.3-contributor · Muse Spark 1.3 Contributor",
+		]);
+		expect(listModels).toHaveBeenCalledWith(false, "muse-spark");
+		expect(listModels).toHaveBeenCalledWith(true, "muse-spark");
+
+		await bot.handleUpdate(createCallbackUpdate("model_0"));
+		expect(pi.service.setModel).toHaveBeenCalledWith(
+			"opencode-go",
+			"muse-spark-1.3-contributor",
+			undefined,
+		);
+	});
+
+	it("keeps a filter when expanding matches outside the active scope", async () => {
+		const scoped = [
+			{ provider: "openai", id: "gpt-4o", name: "GPT-4o", current: true },
+			{ provider: "openai", id: "gpt-4.1", name: "GPT-4.1", current: false },
+		];
+		const all = [
+			...scoped,
+			{
+				provider: "opencode-go",
+				id: "gpt-4.1-contributor",
+				name: "GPT-4.1 Contributor",
+				current: false,
+			},
+		];
+		const listModels = vi
+			.fn()
+			.mockImplementation((showAll?: boolean, filter?: string) => {
+				const pool = showAll ? all : scoped;
+				const models = filter
+					? pool.filter((model) =>
+							`${model.provider}/${model.id} ${model.name}`
+								.toLowerCase()
+								.includes(filter.toLowerCase()),
+						)
+					: pool;
+				return Promise.resolve(models);
+			});
+
+		const { bot, pi, api } = setupBot({
+			piSessionOverrides: { listModels },
+		});
+
+		await bot.handleUpdate(
+			createTestUpdate({ message: { text: "/model gpt" } }),
+		);
+		expect(getReplyMarkupData(api)).toEqual([
+			"model_0",
+			"model_1",
+			"model_show_all",
+		]);
+		expect(api.sendMessage.mock.calls[0]?.[1]).toContain(
+			"Showing the current Pi model scope.",
+		);
+
+		await bot.handleUpdate(createCallbackUpdate("model_show_all"));
+		expect(getEditedReplyMarkupData(api)).toEqual([
+			"model_0",
+			"model_1",
+			"model_2",
+		]);
+		expect(getEditedReplyMarkupTexts(api)).toContain(
+			"opencode-go/gpt-4.1-contributor · GPT-4.1 Contributor",
+		);
+		expect(listModels).toHaveBeenCalledWith(true, "gpt");
+
+		await bot.handleUpdate(createCallbackUpdate("model_2"));
+		expect(pi.service.setModel).toHaveBeenCalledWith(
+			"opencode-go",
+			"gpt-4.1-contributor",
+			undefined,
+		);
+	});
+
+	it("reports a filtered search with no matches", async () => {
+		const { bot, api } = setupBot({
+			piSessionOverrides: {
+				listModels: vi.fn().mockResolvedValue([]),
+			},
+		});
+
+		await bot.handleUpdate(
+			createTestUpdate({ message: { text: "/model does-not-exist" } }),
+		);
+
+		expect(api.sendMessage.mock.calls[0]?.[1]).toContain(
+			'No models match "does-not-exist".',
+		);
+	});
+
 	it("applies the scoped thinking-level override when selecting a scoped model", async () => {
 		const { bot, pi } = setupBot({
 			piSessionOverrides: {
